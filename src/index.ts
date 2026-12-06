@@ -10,6 +10,7 @@ export {
   createMemoryKV,
   createMemoryR2,
   createMemoryQueue,
+  createMemoryDurableObjectNamespace,
   createWorkerSimulator,
   diffAgainstTarget,
   runReleaseGate,
