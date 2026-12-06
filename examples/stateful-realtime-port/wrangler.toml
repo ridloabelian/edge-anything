@@ -1,0 +1,29 @@
+name = "edge-rooms-realtime"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+SERVICE_NAME = "edge-rooms-realtime"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO"]
+
+[[queues.producers]]
+binding = "EVENTS"
+queue = "room-events"
+
+[[queues.consumers]]
+queue = "room-events"
+
+[[r2_buckets]]
+binding = "TRANSCRIPTS"
+bucket_name = "edge-rooms-transcripts"
+
+[[kv_namespaces]]
+binding = "METADATA"
+id = "00000000000000000000000000000000"
