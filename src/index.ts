@@ -4,6 +4,7 @@ export { portProject, generateWranglerConfig, generateShims } from './porter/ind
 export {
   lintEdgeProject,
   parseWranglerConfig,
+  parseWranglerToml,
   stripJsonComments,
   createMemoryD1,
   createMemoryKV,

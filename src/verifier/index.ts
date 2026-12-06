@@ -1,4 +1,5 @@
-export { lintEdgeProject, parseWranglerConfig, stripJsonComments } from './linter.ts';
+export { lintEdgeProject, parseWranglerConfig, parseWranglerToml, stripJsonComments } from './linter.ts';
+export type { ParsedWranglerConfig } from './linter.ts';
 export {
   createMemoryD1,
   createMemoryKV,

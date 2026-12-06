@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { portProject } from '../src/porter/scaffold.ts';
-import { lintEdgeProject } from '../src/verifier/linter.ts';
+import { lintEdgeProject, parseWranglerToml, stripJsonComments } from '../src/verifier/linter.ts';
 
 describe('Stage 3 & 4: Edge Porter & V8 Isolate Linter', () => {
   it('scaffolds a lint-clean Cloudflare Worker project from legacy source', async () => {
@@ -145,6 +145,143 @@ app.get('/rooms/:id', (_req, res) => res.json({ ok: true }));
     } finally {
       await rm(src, { recursive: true, force: true });
       await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  it('parses string-safe JSONC, wrangler.toml, destructured fs writes, bare node builtins, and missing DO classes', async () => {
+    const cleaned = stripJsonComments(`{
+      // keep comma inside string literal
+      "note": "hello, } world, ]",
+      "arr": [1, 2, ],
+    }`);
+    const parsedJsonc = JSON.parse(cleaned) as { note: string; arr: number[] };
+    assert.equal(parsedJsonc.note, 'hello, } world, ]');
+    assert.deepEqual(parsedJsonc.arr, [1, 2]);
+
+    const tomlObj = parseWranglerToml(`
+      name = "toml-worker"
+      main = "src/index.ts"
+      compatibility_flags = [
+        "nodejs_compat", # inline comment
+      ]
+
+      [assets]
+      binding = "ASSETS"
+
+      [vars]
+      STAGE = "prod"
+
+      [[d1_databases]]
+      binding = "DB"
+      migrations_dir = "db/migrations"
+
+      [[kv_namespaces]]
+      binding = "CACHE"
+
+      [[r2_buckets]]
+      binding = "BUCKET"
+
+      [[durable_objects.bindings]]
+      name = "ROOMS"
+      class_name = "RoomDO"
+
+      [[containers]]
+      binding = "MEDIA_CONTAINER"
+      class_name = "MediaContainer"
+    `);
+    assert.equal(tomlObj.name, 'toml-worker');
+    assert.deepEqual(tomlObj.compatibility_flags, ['nodejs_compat']);
+
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'edge-anything-lint-toml-'));
+    try {
+      await mkdir(path.join(tmp, 'src'), { recursive: true });
+      await writeFile(
+        path.join(tmp, 'wrangler.toml'),
+        `name = "toml-worker"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[assets]
+binding = "ASSETS"
+
+[vars]
+STAGE = "prod"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+`,
+      );
+      await writeFile(
+        path.join(tmp, 'src', 'index.ts'),
+        `import { writeFileSync } from 'node:fs';
+import crypto from 'crypto';
+
+export default {
+  async fetch(request: Request, env: { ROOMS: unknown; ASSETS: unknown; STAGE: string }): Promise<Response> {
+    writeFileSync('/tmp/bad.txt', 'x');
+    void env.ROOMS;
+    void env.ASSETS;
+    void env.STAGE;
+    return Response.json({ id: crypto.randomUUID(), url: request.url });
+  },
+};
+`,
+      );
+
+      const badLint = await lintEdgeProject(tmp);
+      assert.equal(badLint.passed, false);
+      const rules = new Set(badLint.findings.map((f) => f.rule));
+      assert.ok(rules.has('ERR_FORBIDDEN_FS_WRITE'));
+      assert.ok(rules.has('ERR_MISSING_NODEJS_COMPAT'));
+      assert.ok(rules.has('ERR_MISSING_DO_CLASS'));
+      assert.ok(!rules.has('ERR_UNDECLARED_BINDING'));
+
+      // Fix code and add compatibility_flags + export RoomDO
+      await writeFile(
+        path.join(tmp, 'wrangler.toml'),
+        `name = "toml-worker"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+binding = "ASSETS"
+
+[vars]
+STAGE = "prod"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+`,
+      );
+      await writeFile(
+        path.join(tmp, 'src', 'index.ts'),
+        `import crypto from 'crypto';
+
+export class RoomDO {
+  async fetch(): Promise<Response> {
+    return Response.json({ ok: true });
+  }
+}
+
+export default {
+  async fetch(_request: Request, env: { ROOMS: unknown; ASSETS: unknown; STAGE: string }): Promise<Response> {
+    void env.ROOMS;
+    void env.ASSETS;
+    void env.STAGE;
+    return Response.json({ id: crypto.randomUUID() });
+  },
+};
+`,
+      );
+
+      const goodLint = await lintEdgeProject(tmp);
+      assert.equal(goodLint.passed, true);
+      assert.equal(goodLint.errorCount, 0);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 });
