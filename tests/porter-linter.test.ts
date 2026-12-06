@@ -101,4 +101,50 @@ export default {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('scaffolds Containers + Durable Objects config, shims, and class exports cleanly', async () => {
+    const src = await mkdtemp(path.join(os.tmpdir(), 'edge-anything-port-hybrid-src-'));
+    const out = await mkdtemp(path.join(os.tmpdir(), 'edge-anything-port-hybrid-out-'));
+    try {
+      await writeFile(
+        path.join(src, 'package.json'),
+        JSON.stringify({
+          name: 'realtime-media-app',
+          dependencies: { express: '^4.19.0', ws: '^8.18.0', sharp: '^0.33.0' },
+        }),
+      );
+      await writeFile(path.join(src, 'Dockerfile'), 'FROM node:22-alpine\n');
+      await writeFile(
+        path.join(src, 'server.ts'),
+        `import express from 'express';
+const app = express();
+app.get('/rooms/:id', (_req, res) => res.json({ ok: true }));
+`,
+      );
+
+      const port = await portProject(src, { outDir: out, force: true });
+      assert.equal(port.strategy, 'workers-hybrid-containers');
+      assert.ok(port.filesWritten.includes('src/shims/do.ts'));
+      assert.ok(port.filesWritten.includes('src/shims/container.ts'));
+
+      const wranglerRaw = await readFile(path.join(out, 'wrangler.jsonc'), 'utf8');
+      assert.match(wranglerRaw, /"containers"/);
+      assert.match(wranglerRaw, /"durable_objects"/);
+      assert.match(wranglerRaw, /"migrations"/);
+      assert.match(wranglerRaw, /"EdgeStateDO"/);
+      assert.match(wranglerRaw, /"AppContainer"/);
+
+      const entryRaw = await readFile(path.join(out, 'src', 'index.ts'), 'utf8');
+      assert.match(entryRaw, /from '\.\/env\.d\.ts'/);
+      assert.match(entryRaw, /export class EdgeStateDO/);
+      assert.match(entryRaw, /export class AppContainer/);
+
+      const lint = await lintEdgeProject(out);
+      assert.equal(lint.passed, true);
+      assert.equal(lint.errorCount, 0);
+    } finally {
+      await rm(src, { recursive: true, force: true });
+      await rm(out, { recursive: true, force: true });
+    }
+  });
 });

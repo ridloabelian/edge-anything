@@ -49,10 +49,39 @@ export default app;
       assert.equal(report.sqlSchemas.length, 1);
 
       const kinds = new Set(report.bindings.map((b) => b.kind));
+      assert.ok(!kinds.has('d1'), 'SQL DDL should not falsely add D1 when Hyperdrive/Postgres is matched');
       assert.ok(kinds.has('hyperdrive'));
       assert.ok(kinds.has('kv'));
       assert.ok(kinds.has('r2'));
       assert.ok(kinds.has('cron'));
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to D1 from SQL DDL when no DB driver is present', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'edge-anything-scan-sql-only-'));
+    try {
+      await writeFile(
+        path.join(tmp, 'package.json'),
+        JSON.stringify({ name: 'plain-sql-app', dependencies: { express: '^4.19.0' } }),
+      );
+      await writeFile(
+        path.join(tmp, 'schema.sql'),
+        'CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);',
+      );
+      await writeFile(
+        path.join(tmp, 'index.ts'),
+        `import express from 'express';
+const app = express();
+app.get('/users', (_req, res) => res.json({ users: [] }));
+`,
+      );
+
+      const report = await scanProject(tmp);
+      const kinds = new Set(report.bindings.map((b) => b.kind));
+      assert.ok(kinds.has('d1'));
+      assert.ok(!kinds.has('hyperdrive'));
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

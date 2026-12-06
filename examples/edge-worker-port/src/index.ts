@@ -1,4 +1,4 @@
-import type { Env } from './env.ts';
+import type { Env } from './env.d.ts';
 
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',

@@ -117,15 +117,6 @@ export function inferCloudflareBindings(
       }
     }
 
-    if (rule.kind === 'd1' && sqlSchemas.length > 0 && evidence.length === 0) {
-      // Only default to D1 from SQL DDL if Hyperdrive/Postgres wasn't matched
-      const hasPostgres = results.some((r) => r.kind === 'hyperdrive');
-      if (!hasPostgres) {
-        matchedSources.push('SQL DDL');
-        evidence.push(`Detected ${sqlSchemas.length} CREATE TABLE/INDEX DDL statement(s)`);
-      }
-    }
-
     if (evidence.length > 0) {
       results.push({
         kind: rule.kind,
@@ -136,6 +127,18 @@ export function inferCloudflareBindings(
         rationale: rule.rationale,
       });
     }
+  }
+
+  // Only fall back to D1 from SQL DDL when neither D1 nor Hyperdrive was matched
+  if (sqlSchemas.length > 0 && !results.some((r) => r.kind === 'd1' || r.kind === 'hyperdrive')) {
+    results.push({
+      kind: 'd1',
+      bindingName: 'DB',
+      sourcePackageOrApi: 'SQL DDL',
+      evidence: [`Detected ${sqlSchemas.length} CREATE TABLE/INDEX DDL statement(s)`],
+      confidence: 'high',
+      rationale: 'Local SQLite databases map directly to Cloudflare D1 serverless SQL at the edge.',
+    });
   }
 
   // If a Dockerfile or blocker native binary exists, recommend Cloudflare Containers

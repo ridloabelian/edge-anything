@@ -94,17 +94,54 @@ export function generateWranglerConfig(scan: ScanReport, outDir: string): string
     );
   }
 
+  const doBindings: Array<{ name: string; class_name: string }> = [];
+  const sqliteClasses: string[] = [];
+
   if (hasKind('durable_objects')) {
+    doBindings.push({ name: 'STATE_DO', class_name: 'EdgeStateDO' });
+    sqliteClasses.push('EdgeStateDO');
+  }
+
+  if (hasKind('containers')) {
+    doBindings.push({ name: 'APP_CONTAINER', class_name: 'AppContainer' });
+    sqliteClasses.push('AppContainer');
+    blocks.push(
+      [
+        '  "containers": [',
+        '    {',
+        '      "class_name": "AppContainer",',
+        '      "image": "./Dockerfile",',
+        '      "max_instances": 3',
+        '    }',
+        '  ]',
+      ].join('\n'),
+    );
+  }
+
+  if (doBindings.length > 0) {
+    const bindingJson = doBindings
+      .map(
+        (b) =>
+          `      {\n        "name": ${JSON.stringify(b.name)},\n        "class_name": ${JSON.stringify(b.class_name)}\n      }`,
+      )
+      .join(',\n');
     blocks.push(
       [
         '  "durable_objects": {',
         '    "bindings": [',
-        '      {',
-        '        "name": "STATE_DO",',
-        '        "class_name": "EdgeStateDO"',
-        '      }',
+        bindingJson,
         '    ]',
         '  }',
+      ].join('\n'),
+    );
+    blocks.push(
+      [
+        '  "migrations": [',
+        '    {',
+        '      "tag": "v1",',
+        `      "new_sqlite_classes": ${JSON.stringify(sqliteClasses)}`,
+        '    }',
+        '  ]',
       ].join('\n'),
     );
   }

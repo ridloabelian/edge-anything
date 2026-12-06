@@ -27,7 +27,15 @@ function generateEnvDts(scan: ScanReport): string {
     else if (binding.kind === 'kv') lines.push(`  ${binding.bindingName}: import('./shims/kv.ts').KVLikeNamespace;`);
     else if (binding.kind === 'r2') lines.push(`  ${binding.bindingName}: import('./shims/r2.ts').R2LikeBucket;`);
     else if (binding.kind === 'queues') lines.push(`  ${binding.bindingName}: import('./shims/queue.ts').QueueLike;`);
-    else lines.push(`  ${binding.bindingName}: unknown;`);
+    else if (binding.kind === 'durable_objects') {
+      lines.push(`  ${binding.bindingName}: import('./shims/do.ts').DurableObjectLikeNamespace;`);
+    } else if (binding.kind === 'containers') {
+      lines.push(`  ${binding.bindingName}: import('./shims/container.ts').ContainerLikeNamespace;`);
+    } else if (binding.kind === 'hyperdrive') {
+      lines.push(`  ${binding.bindingName}: { connectionString: string };`);
+    } else if (binding.kind === 'workers_ai') {
+      lines.push(`  ${binding.bindingName}: { run(model: string, input: Record<string, unknown>): Promise<unknown> };`);
+    } else lines.push(`  ${binding.bindingName}: unknown;`);
   }
   lines.push('  [key: string]: unknown;');
   lines.push('}');
@@ -46,6 +54,8 @@ function generateWorkerEntry(scan: ScanReport): string {
 
   const hasCron = scan.bindings.some((b) => b.kind === 'cron');
   const hasQueue = scan.bindings.some((b) => b.kind === 'queues');
+  const hasDurableObjects = scan.bindings.some((b) => b.kind === 'durable_objects');
+  const hasContainers = scan.bindings.some((b) => b.kind === 'containers');
 
   const extraHandlers: string[] = [];
   if (hasCron) {
@@ -61,7 +71,49 @@ function generateWorkerEntry(scan: ScanReport): string {
   },`);
   }
 
-  return `import type { Env } from './env.ts';
+  const classExports: string[] = [];
+  if (hasDurableObjects) {
+    classExports.push(`export class EdgeStateDO {
+  private readonly state: unknown;
+  private readonly env: Env;
+
+  constructor(state: unknown, env: Env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    void this.state;
+    void this.env;
+    return Response.json({ ok: true, stub: true, target: 'EdgeStateDO', url: request.url });
+  }
+}
+`);
+  }
+  if (hasContainers) {
+    classExports.push(`export class AppContainer {
+  defaultPort = 8080;
+  sleepAfter = '5m';
+  private readonly ctx: unknown;
+  private readonly env: Env;
+
+  constructor(ctx: unknown, env: Env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    void this.ctx;
+    void this.env;
+    return Response.json({ ok: true, stub: true, target: 'AppContainer', url: request.url });
+  }
+}
+`);
+  }
+
+  const classSection = classExports.length > 0 ? `\n${classExports.join('\n')}` : '';
+
+  return `import type { Env } from './env.d.ts';
 
 interface RouteStub {
   method: string;
@@ -123,10 +175,8 @@ export default {
     }
 
     return Response.json({ error: 'Not Found' }, { status: 404 });
-  },
-${extraHandlers.join('\n')}
-};
-`;
+  },${extraHandlers.length > 0 ? `\n${extraHandlers.join('\n')}` : ''}
+};${classSection}`;
 }
 
 function generateMigrationPlan(scan: ScanReport): string {

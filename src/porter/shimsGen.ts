@@ -129,6 +129,59 @@ export async function enqueueJob<T>(queue: QueueLike | undefined, type: string, 
 }
 `;
 
+const DO_SHIM = `export interface DurableObjectLikeId {
+  toString(): string;
+  name?: string;
+}
+
+export interface DurableObjectLikeStub {
+  id: DurableObjectLikeId;
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface DurableObjectLikeNamespace {
+  idFromName(name: string): DurableObjectLikeId;
+  newUniqueId(): DurableObjectLikeId;
+  idFromString(id: string): DurableObjectLikeId;
+  get(id: DurableObjectLikeId): DurableObjectLikeStub;
+}
+
+export class EdgeDurableObjectClient {
+  private readonly ns: DurableObjectLikeNamespace;
+
+  constructor(ns: DurableObjectLikeNamespace) {
+    this.ns = ns;
+  }
+
+  stubForName(name: string): DurableObjectLikeStub {
+    return this.ns.get(this.ns.idFromName(name));
+  }
+
+  async forward(name: string, request: Request): Promise<Response> {
+    return this.stubForName(name).fetch(request);
+  }
+}
+`;
+
+const CONTAINER_SHIM = `export interface ContainerLikeStub {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface ContainerLikeNamespace {
+  idFromName(name: string): { toString(): string };
+  get(id: { toString(): string }): ContainerLikeStub;
+}
+
+export async function forwardToContainer(
+  ns: ContainerLikeNamespace,
+  instanceName: string,
+  request: Request,
+): Promise<Response> {
+  const id = ns.idFromName(instanceName);
+  return ns.get(id).fetch(request);
+}
+`;
+
 export function generateShims(bindings: BindingRecommendation[]): GeneratedFile[] {
   const kinds = new Set(bindings.map((b) => b.kind));
   const files: GeneratedFile[] = [];
@@ -136,5 +189,7 @@ export function generateShims(bindings: BindingRecommendation[]): GeneratedFile[
   if (kinds.has('kv')) files.push({ relPath: 'src/shims/kv.ts', content: KV_SHIM });
   if (kinds.has('r2')) files.push({ relPath: 'src/shims/r2.ts', content: R2_SHIM });
   if (kinds.has('queues')) files.push({ relPath: 'src/shims/queue.ts', content: QUEUE_SHIM });
+  if (kinds.has('durable_objects')) files.push({ relPath: 'src/shims/do.ts', content: DO_SHIM });
+  if (kinds.has('containers')) files.push({ relPath: 'src/shims/container.ts', content: CONTAINER_SHIM });
   return files;
 }
