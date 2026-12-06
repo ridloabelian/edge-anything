@@ -1,5 +1,19 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createInterface } from 'node:readline';
 import { executeMcpTool, MCP_TOOLS } from './tools.ts';
+
+export interface HttpMcpServerOptions {
+  host?: string;
+  port?: number;
+}
+
+export interface HttpMcpServerHandle {
+  url: string;
+  host: string;
+  port: number;
+  close(): Promise<void>;
+}
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -126,6 +140,87 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
     return new Response(null, { status: 202 });
   }
   return Response.json(res, { status: 200 });
+}
+
+export async function startHttpMcpServer(options: HttpMcpServerOptions = {}): Promise<HttpMcpServerHandle> {
+  const host = options.host ?? '127.0.0.1';
+  const port = options.port ?? 8788;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? `${host}:${port}`}`);
+      if (reqUrl.pathname !== '/' && reqUrl.pathname !== '/mcp') {
+        res.statusCode = 404;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: 'Not Found' }));
+        return;
+      }
+
+      const method = (req.method ?? 'GET').toUpperCase();
+      const chunks: Buffer[] = [];
+      if (method !== 'GET' && method !== 'HEAD') {
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+      }
+      const bodyBuffer = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) headers.append(key, item);
+        } else {
+          headers.set(key, value);
+        }
+      }
+
+      const webReq = new Request(reqUrl.toString(), {
+        method,
+        headers,
+        body: bodyBuffer,
+      });
+
+      const webRes = await handleMcpHttpRequest(webReq);
+      res.statusCode = webRes.status;
+      webRes.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      const outBytes = Buffer.from(await webRes.arrayBuffer());
+      res.end(outBytes);
+    } catch (err) {
+      res.statusCode = 500;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address() as AddressInfo;
+  const boundPort = addr.port;
+  const boundHost = addr.address === '::' || addr.address === '0.0.0.0' ? '127.0.0.1' : addr.address;
+  const url = `http://${boundHost}:${boundPort}/mcp`;
+
+  return {
+    url,
+    host: boundHost,
+    port: boundPort,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.();
+        server.close((err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      }),
+  };
 }
 
 export async function startStdioMcpServer(): Promise<void> {

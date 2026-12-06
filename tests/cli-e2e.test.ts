@@ -88,4 +88,29 @@ describe('CLI End-to-End Subprocess Execution', () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('parses boolean flags before positionals without consuming positional arguments', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'edge-anything-cli-flags-'));
+    const legacyDir = path.join(repoRoot, 'examples', 'legacy-node-api');
+    const portOutDir = path.join(tmp, 'ported');
+
+    try {
+      const { stdout: scanStdout } = await execFileAsync(binPath, ['--json', 'scan', legacyDir]);
+      const scanJson = JSON.parse(scanStdout) as { routes: unknown[] };
+      assert.equal(scanJson.routes.length, 12);
+
+      const { stdout: portStdout } = await execFileAsync(binPath, [
+        'port',
+        '--force',
+        legacyDir,
+        '--out',
+        portOutDir,
+        '--json',
+      ]);
+      const portJson = JSON.parse(portStdout) as { filesWritten: string[] };
+      assert.ok(portJson.filesWritten.includes('wrangler.jsonc'));
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

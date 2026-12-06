@@ -15,6 +15,7 @@ export interface RecordTrafficOptions {
   specPath?: string;
   outPath?: string;
   cases?: RecordedRequest[];
+  defaultHeaders?: Record<string, string>;
   timeoutMs?: number;
 }
 
@@ -87,15 +88,30 @@ export async function recordTraffic(options: RecordTrafficOptions): Promise<Repl
     await waitForServerReady(originBase, timeoutMs);
   }
 
+  const defaultHeaders: Record<string, string> = {};
+  if (options.defaultHeaders) {
+    for (const [k, v] of Object.entries(options.defaultHeaders)) {
+      defaultHeaders[k.toLowerCase()] = v;
+    }
+  }
+
   const cases: RecordedCase[] = [];
   try {
     for (const req of requests) {
-      const targetUrl = `${originBase}${req.pathWithQuery.startsWith('/') ? '' : '/'}${req.pathWithQuery}`;
+      const mergedHeaders: Record<string, string> = { ...defaultHeaders };
+      for (const [k, v] of Object.entries(req.headers)) {
+        mergedHeaders[k.toLowerCase()] = v;
+      }
+      const normalizedReq: RecordedRequest = {
+        ...req,
+        headers: mergedHeaders,
+      };
+      const targetUrl = `${originBase}${normalizedReq.pathWithQuery.startsWith('/') ? '' : '/'}${normalizedReq.pathWithQuery}`;
       const started = performance.now();
       const response = await fetch(targetUrl, {
-        method: req.method,
-        headers: req.headers,
-        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body,
+        method: normalizedReq.method,
+        headers: normalizedReq.headers,
+        body: normalizedReq.method === 'GET' || normalizedReq.method === 'HEAD' ? undefined : normalizedReq.body,
         redirect: 'manual',
       });
       const rawBytes = new Uint8Array(await response.arrayBuffer());
@@ -113,7 +129,7 @@ export async function recordTraffic(options: RecordTrafficOptions): Promise<Repl
         : Buffer.from(rawBytes).toString('utf8');
 
       cases.push({
-        request: req,
+        request: normalizedReq,
         response: {
           status: response.status,
           headers,

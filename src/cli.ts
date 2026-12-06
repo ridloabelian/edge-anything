@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { startStdioMcpServer } from './mcp/server.ts';
+import { startHttpMcpServer, startStdioMcpServer } from './mcp/server.ts';
 import { portProject } from './porter/scaffold.ts';
 import { recordTraffic } from './recorder/recorder.ts';
 import { scanProject } from './scanner/isolateAudit.ts';
@@ -23,7 +23,7 @@ COMMANDS:
   scan <dir> [--out <blueprint.json>] [--json]
       Analyze routes, SQL schemas, Cloudflare bindings & V8 isolate compatibility.
 
-  record --url <origin> [--cmd <start-cmd>] [--dir <source-dir>] [--spec <scenarios.json>] [--out <corpus.json>] [--json]
+  record --url <origin> [--cmd <start-cmd>] [--cwd <dir>] [--dir <source-dir>] [--spec <scenarios.json>] [--out <corpus.json>] [--header "K: V"] [--timeout <ms>] [--json]
       Record deterministic HTTP traffic corpus from an origin backend.
 
   port <source-dir> [--out <edge-dir>] [--force] [--json]
@@ -38,8 +38,8 @@ COMMANDS:
   gate <edge-dir> --corpus <corpus.json> [--worker <src/index.ts> | --url <edge-url>] [--ignore-fields <csv>] [--json]
       Run release gate (lint + parity diff). Exits 0 only on 0 errors & 0 mismatches.
 
-  mcp
-      Start JSON-RPC 2.0 Model Context Protocol server over stdio.
+  mcp [--http] [--host <host>] [--port <port>] [--json]
+      Start JSON-RPC 2.0 Model Context Protocol server over stdio or Streamable HTTP.
 
   skill install [--agent claude|codex|antigravity|cursor|all] [--dir <path>] [--dry-run] [--json]
       Install the universal edge-anything Agent Skill (SKILL.md).
@@ -50,14 +50,29 @@ OPTIONS:
   --version    Print version
 `;
 
+const BOOLEAN_FLAGS = new Set([
+  'help',
+  'version',
+  'json',
+  'force',
+  'dry-run',
+  'dryRun',
+  'http',
+  'skip-hash-check',
+]);
+
+const MULTI_FLAGS = new Set(['header', 'redact-header', 'redact-field']);
+
 interface ParsedArgs {
   positionals: string[];
   flags: Record<string, string | boolean>;
+  multiFlags: Record<string, string[]>;
 }
 
 function parseArgv(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const multiFlags: Record<string, string[]> = {};
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
@@ -68,15 +83,33 @@ function parseArgv(argv: string[]): ParsedArgs {
     } else if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx !== -1) {
-        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+        const key = token.slice(2, eqIdx);
+        const val = token.slice(eqIdx + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          flags[key] = val !== 'false' && val !== '0';
+        } else if (MULTI_FLAGS.has(key)) {
+          (multiFlags[key] ??= []).push(val);
+        } else {
+          flags[key] = val;
+        }
       } else {
         const key = token.slice(2);
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--')) {
-          flags[key] = next;
-          i += 1;
-        } else {
+        if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = true;
+        } else if (MULTI_FLAGS.has(key)) {
+          const next = argv[i + 1];
+          if (next !== undefined && !next.startsWith('-')) {
+            (multiFlags[key] ??= []).push(next);
+            i += 1;
+          }
+        } else {
+          const next = argv[i + 1];
+          if (next !== undefined && !next.startsWith('-')) {
+            flags[key] = next;
+            i += 1;
+          } else {
+            flags[key] = true;
+          }
         }
       }
     } else {
@@ -84,7 +117,25 @@ function parseArgv(argv: string[]): ParsedArgs {
     }
   }
 
-  return { positionals, flags };
+  return { positionals, flags, multiFlags };
+}
+
+function parseHeaderFlags(rawList: string[] | undefined): Record<string, string> | undefined {
+  if (!rawList || rawList.length === 0) return undefined;
+  const headers: Record<string, string> = {};
+  for (const item of rawList) {
+    const idx = item.indexOf(':');
+    if (idx <= 0) {
+      throw new Error(`Invalid --header value "${item}". Expected "Key: Value".`);
+    }
+    const key = item.slice(0, idx).trim().toLowerCase();
+    const val = item.slice(idx + 1).trim();
+    if (!key) {
+      throw new Error(`Invalid --header value "${item}". Header name cannot be empty.`);
+    }
+    headers[key] = val;
+  }
+  return headers;
 }
 
 function getStrFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
@@ -97,7 +148,7 @@ function outputJson(data: unknown): void {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  const { positionals, flags } = parseArgv(argv);
+  const { positionals, flags, multiFlags } = parseArgv(argv);
   const asJson = Boolean(flags.json);
 
   if (flags.version) {
@@ -143,12 +194,20 @@ export async function main(argv: string[]): Promise<number> {
         if (!originUrl) {
           throw new Error('`record` requires --url <originUrl>');
         }
+        const timeoutRaw = getStrFlag(flags, 'timeout');
+        const timeoutMs = timeoutRaw !== undefined ? Number.parseInt(timeoutRaw, 10) : undefined;
+        if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+          throw new Error(`Invalid --timeout value "${timeoutRaw}". Expected positive integer milliseconds.`);
+        }
         const corpus = await recordTraffic({
           originUrl,
           cmd: getStrFlag(flags, 'cmd'),
+          cwd: getStrFlag(flags, 'cwd'),
           sourceDir: getStrFlag(flags, 'dir'),
           specPath: getStrFlag(flags, 'spec'),
           outPath: getStrFlag(flags, 'out') ?? '.edge-anything/corpus.json',
+          defaultHeaders: parseHeaderFlags(multiFlags.header),
+          timeoutMs,
         });
         if (asJson) {
           outputJson(corpus);
@@ -236,6 +295,35 @@ export async function main(argv: string[]): Promise<number> {
       }
 
       case 'mcp': {
+        if (flags.http) {
+          const host = getStrFlag(flags, 'host') ?? '127.0.0.1';
+          const portRaw = getStrFlag(flags, 'port');
+          const port = portRaw !== undefined ? Number.parseInt(portRaw, 10) : 8788;
+          if (!Number.isFinite(port) || port < 0 || port > 65535) {
+            throw new Error(`Invalid --port value "${portRaw}". Expected 0-65535.`);
+          }
+          const handle = await startHttpMcpServer({ host, port });
+          if (asJson) {
+            outputJson({
+              transport: 'streamable-http',
+              url: handle.url,
+              host: handle.host,
+              port: handle.port,
+            });
+          } else {
+            process.stderr.write(`edge-anything MCP HTTP server listening at ${handle.url}\n`);
+          }
+          await new Promise<void>((resolve) => {
+            const shutdown = () => {
+              process.off('SIGINT', shutdown);
+              process.off('SIGTERM', shutdown);
+              void handle.close().finally(resolve);
+            };
+            process.on('SIGINT', shutdown);
+            process.on('SIGTERM', shutdown);
+          });
+          return 0;
+        }
         await startStdioMcpServer();
         return 0;
       }

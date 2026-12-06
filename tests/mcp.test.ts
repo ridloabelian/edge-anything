@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { handleMcpHttpRequest, handleMcpJsonRpc } from '../src/mcp/server.ts';
+import { handleMcpHttpRequest, handleMcpJsonRpc, startHttpMcpServer } from '../src/mcp/server.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,5 +56,43 @@ describe('MCP Dual-Mode Server', () => {
     };
     assert.equal(scanJson.result.structuredContent.routes.length, 12);
     assert.ok(scanJson.result.structuredContent.bindings.some((b) => b.kind === 'd1'));
+  });
+
+  it('serves Streamable HTTP MCP over a real node:http listener', async () => {
+    const server = await startHttpMcpServer({ host: '127.0.0.1', port: 0 });
+    try {
+      const getRes = await fetch(server.url);
+      assert.equal(getRes.status, 200);
+      const info = (await getRes.json()) as { transport: string; tools: string[] };
+      assert.equal(info.transport, 'streamable-http');
+      assert.equal(info.tools.length, 7);
+
+      const postInit = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize' }),
+      });
+      assert.equal(postInit.status, 200);
+      const initJson = (await postInit.json()) as { result: { serverInfo: { name: string } } };
+      assert.equal(initJson.result.serverInfo.name, 'edge-anything');
+
+      const postTool = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: 'edge_binding_guide', arguments: { kind: 'kv' } },
+        }),
+      });
+      assert.equal(postTool.status, 200);
+      const toolJson = (await postTool.json()) as {
+        result: { structuredContent: { binding: string } };
+      };
+      assert.match(toolJson.result.structuredContent.binding, /KVNamespace/);
+    } finally {
+      await server.close();
+    }
   });
 });
