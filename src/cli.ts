@@ -32,10 +32,10 @@ COMMANDS:
   lint <edge-dir> [--json]
       Static Cloudflare Workers V8 isolate lint check.
 
-  diff --corpus <corpus.json> (--worker <src/index.ts> | --url <edge-url>) [--migrations <sql-dir>] [--ignore-fields <csv>] [--json]
+  diff --corpus <corpus.json> (--worker <src/index.ts> | --url <edge-url>) [--migrations <sql-dir>] [--ignore-fields <csv>] [--check-headers <csv>] [--skip-hash-check] [--json]
       Replay recorded corpus against an edge Worker and compare parity + latency.
 
-  gate <edge-dir> --corpus <corpus.json> [--worker <src/index.ts> | --url <edge-url>] [--ignore-fields <csv>] [--json]
+  gate <edge-dir> --corpus <corpus.json> [--worker <src/index.ts> | --url <edge-url>] [--ignore-fields <csv>] [--check-headers <csv>] [--skip-hash-check] [--json]
       Run release gate (lint + parity diff). Exits 0 only on 0 errors & 0 mismatches.
 
   mcp [--http] [--host <host>] [--port <port>] [--json]
@@ -254,12 +254,15 @@ export async function main(argv: string[]): Promise<number> {
       case 'diff': {
         const corpusPath = getStrFlag(flags, 'corpus') ?? '.edge-anything/corpus.json';
         const ignoreRaw = getStrFlag(flags, 'ignore-fields');
+        const checkHeadersRaw = getStrFlag(flags, 'check-headers');
         const report = await diffAgainstTarget({
           corpusPath,
           targetUrl: getStrFlag(flags, 'url'),
           workerEntry: getStrFlag(flags, 'worker'),
           migrationsDir: getStrFlag(flags, 'migrations'),
           ignoreFields: ignoreRaw ? ignoreRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          checkHeaders: checkHeadersRaw ? checkHeadersRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          verifyHash: !Boolean(flags['skip-hash-check']),
         });
         if (asJson) {
           outputJson(report);
@@ -278,6 +281,7 @@ export async function main(argv: string[]): Promise<number> {
         const targetDir = positionals[1] ?? '.';
         const corpusPath = getStrFlag(flags, 'corpus') ?? '.edge-anything/corpus.json';
         const ignoreRaw = getStrFlag(flags, 'ignore-fields');
+        const checkHeadersRaw = getStrFlag(flags, 'check-headers');
         const report = await runReleaseGate({
           targetDir,
           corpusPath,
@@ -285,6 +289,8 @@ export async function main(argv: string[]): Promise<number> {
           workerEntry: getStrFlag(flags, 'worker'),
           migrationsDir: getStrFlag(flags, 'migrations'),
           ignoreFields: ignoreRaw ? ignoreRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          checkHeaders: checkHeadersRaw ? checkHeadersRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          verifyHash: !Boolean(flags['skip-hash-check']),
         });
         if (asJson) {
           outputJson(report);

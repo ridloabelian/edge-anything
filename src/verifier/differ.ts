@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -11,6 +12,8 @@ export interface DiffOptions {
   workerEntry?: string;
   migrationsDir?: string;
   ignoreFields?: string[];
+  checkHeaders?: string[];
+  verifyHash?: boolean;
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -109,7 +112,18 @@ export async function diffAgainstTarget(options: DiffOptions): Promise<DiffRepor
     corpus = JSON.parse(raw) as ReplayCorpus;
   }
 
+  const verifyHash = options.verifyHash ?? true;
+  if (verifyHash && corpus.sha256) {
+    const computed = createHash('sha256').update(JSON.stringify(corpus.cases)).digest('hex');
+    if (computed !== corpus.sha256) {
+      throw new Error(
+        `Corpus integrity check failed (sha256 mismatch: expected ${corpus.sha256}, got ${computed}). Pass verifyHash: false or --skip-hash-check to bypass.`,
+      );
+    }
+  }
+
   const ignoreFields = new Set(options.ignoreFields ?? ['timestamp', 'requestId']);
+  const checkHeaders = (options.checkHeaders ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
   const simulator = options.workerEntry
     ? await createWorkerSimulator(options.workerEntry, { migrationsDir: options.migrationsDir })
     : null;
@@ -160,8 +174,18 @@ export async function diffAgainstTarget(options: DiffOptions): Promise<DiffRepor
 
       const expType = mediaType(expected.headers['content-type']);
       const actType = mediaType(actualHeaders['content-type']);
-      if (expType && actType && expType !== actType) {
+      if (expType && expected.status !== 204 && expected.status !== 304 && expType !== actType) {
         mismatches.push(`Content-Type mismatch: expected "${expType}", got "${actType}"`);
+      }
+
+      for (const headerName of checkHeaders) {
+        const expVal = expected.headers[headerName] ?? '';
+        const actVal = actualHeaders[headerName] ?? '';
+        if (expVal !== actVal) {
+          mismatches.push(
+            `Header "${headerName}" mismatch: expected ${JSON.stringify(expVal)}, got ${JSON.stringify(actVal)}`,
+          );
+        }
       }
 
       if (expected.headers.location && actualHeaders.location !== expected.headers.location) {
