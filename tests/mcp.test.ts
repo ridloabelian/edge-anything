@@ -91,6 +91,38 @@ describe('MCP Dual-Mode Server', () => {
         result: { structuredContent: { binding: string } };
       };
       assert.match(toolJson.result.structuredContent.binding, /KVNamespace/);
+
+      const cronTool = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 12,
+          method: 'tools/call',
+          params: { name: 'edge_binding_guide', arguments: { kind: 'cron' } },
+        }),
+      });
+      assert.equal(cronTool.status, 200);
+      const cronJson = (await cronTool.json()) as {
+        result: { structuredContent: { wranglerKey: string } };
+      };
+      assert.equal(cronJson.result.structuredContent.wranglerKey, 'triggers.crons');
+
+      const aiTool = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 13,
+          method: 'tools/call',
+          params: { name: 'edge_binding_guide', arguments: { kind: 'workers_ai' } },
+        }),
+      });
+      assert.equal(aiTool.status, 200);
+      const aiJson = (await aiTool.json()) as {
+        result: { structuredContent: { wranglerKey: string } };
+      };
+      assert.equal(aiJson.result.structuredContent.wranglerKey, 'ai');
     } finally {
       await server.close();
     }

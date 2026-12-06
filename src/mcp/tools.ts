@@ -78,6 +78,27 @@ const BINDING_GUIDES: Record<string, Record<string, unknown>> = {
     pattern: 'Route native/heavy requests from a lightweight routing Worker into the Container binding.',
     gotchas: [
       'Use Hybrid Strategy: keep auth, routing, and caching in V8 Workers while delegating native binaries to Containers.',
+      'Declare both `containers` and a backing Durable Object binding + `migrations` in wrangler.jsonc/toml.',
+    ],
+  },
+  cron: {
+    binding: 'scheduled() handler (Cron Triggers)',
+    replaces: ['node-cron', 'cron', 'node-schedule', 'apscheduler', 'setInterval'],
+    wranglerKey: 'triggers.crons',
+    pattern: 'export default { async scheduled(controller, env, ctx) { ... } }',
+    gotchas: [
+      'Workers cannot run background `setInterval` timers across requests; move periodic sweeps into `scheduled()`.',
+      'Test cron handlers locally via `createWorkerSimulator(...).runScheduled()` or `wrangler dev --test-scheduled`.',
+    ],
+  },
+  workers_ai: {
+    binding: 'AI (Workers AI)',
+    replaces: ['openai', '@anthropic-ai/sdk', '@google/genai', '@huggingface/inference'],
+    wranglerKey: 'ai',
+    pattern: 'await env.AI.run("@cf/meta/llama-3.1-8b-instruct", { prompt })',
+    gotchas: [
+      'Use AI Gateway or Cloudflare Workers AI to avoid leaking external model latency/billing into isolate CPU limits.',
+      'Always read external SDK keys via `env` secrets, never `process.env` at module top level.',
     ],
   },
 };
@@ -123,6 +144,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         sourceDir: { type: 'string', description: 'Optional source dir to auto-discover probe routes.' },
         specPath: { type: 'string', description: 'Optional JSON scenario spec path.' },
         outPath: { type: 'string', description: 'Optional path to write the recorded corpus JSON.' },
+        headers: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Optional default HTTP headers merged into recorded requests.',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'Optional startup timeout in milliseconds when spawning --cmd.',
+        },
       },
       required: ['originUrl'],
       additionalProperties: false,
@@ -157,6 +187,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           items: { type: 'string' },
           description: 'JSON keys to type-check without strict equality (e.g., ["timestamp", "requestId"]).',
         },
+        checkHeaders: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Additional response headers to assert exact equality on.',
+        },
+        verifyHash: {
+          type: 'boolean',
+          description: 'Verify corpus SHA-256 integrity before replaying (default true).',
+        },
       },
       required: ['corpusPath'],
       additionalProperties: false,
@@ -171,9 +210,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         targetDir: { type: 'string', description: 'Path to the edge Worker project directory.' },
         corpusPath: { type: 'string', description: 'Path to recorded corpus JSON.' },
-        workerEntry: { type: 'string', description: 'Optional path to Worker entrypoint (defaults to <targetDir>/src/index.ts).' },
+        workerEntry: { type: 'string', description: 'Optional path to Worker entrypoint (defaults to wrangler main).' },
         targetUrl: { type: 'string', description: 'Optional live Worker URL.' },
         ignoreFields: { type: 'array', items: { type: 'string' } },
+        checkHeaders: { type: 'array', items: { type: 'string' } },
+        verifyHash: { type: 'boolean' },
       },
       required: ['targetDir', 'corpusPath'],
       additionalProperties: false,
@@ -182,13 +223,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'edge_binding_guide',
     description:
-      'Retrieve idiomatic Cloudflare migration patterns, wrangler configuration, and isolate gotchas for a specific binding kind (d1, hyperdrive, kv, r2, queues, durable_objects, containers).',
+      'Retrieve idiomatic Cloudflare migration patterns, wrangler configuration, and isolate gotchas for a specific binding kind (d1, hyperdrive, kv, r2, queues, durable_objects, containers, cron, workers_ai).',
     inputSchema: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          description: 'Binding kind (d1, hyperdrive, kv, r2, queues, durable_objects, containers, or all).',
+          description: 'Binding kind (d1, hyperdrive, kv, r2, queues, durable_objects, containers, cron, workers_ai, or all).',
         },
       },
       required: ['kind'],
@@ -209,12 +250,18 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
       });
     }
     case 'edge_record': {
+      const headersArg =
+        args.headers && typeof args.headers === 'object' && !Array.isArray(args.headers)
+          ? Object.fromEntries(Object.entries(args.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
+          : undefined;
       return recordTraffic({
         originUrl: String(args.originUrl),
         cmd: typeof args.cmd === 'string' ? args.cmd : undefined,
         sourceDir: typeof args.sourceDir === 'string' ? args.sourceDir : undefined,
         specPath: typeof args.specPath === 'string' ? args.specPath : undefined,
         outPath: typeof args.outPath === 'string' ? args.outPath : undefined,
+        defaultHeaders: headersArg,
+        timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
       });
     }
     case 'edge_lint': {
@@ -227,6 +274,8 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
         targetUrl: typeof args.targetUrl === 'string' ? args.targetUrl : undefined,
         migrationsDir: typeof args.migrationsDir === 'string' ? args.migrationsDir : undefined,
         ignoreFields: Array.isArray(args.ignoreFields) ? args.ignoreFields.map(String) : undefined,
+        checkHeaders: Array.isArray(args.checkHeaders) ? args.checkHeaders.map(String) : undefined,
+        verifyHash: typeof args.verifyHash === 'boolean' ? args.verifyHash : undefined,
       });
     }
     case 'edge_gate': {
@@ -236,6 +285,8 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
         workerEntry: typeof args.workerEntry === 'string' ? args.workerEntry : undefined,
         targetUrl: typeof args.targetUrl === 'string' ? args.targetUrl : undefined,
         ignoreFields: Array.isArray(args.ignoreFields) ? args.ignoreFields.map(String) : undefined,
+        checkHeaders: Array.isArray(args.checkHeaders) ? args.checkHeaders.map(String) : undefined,
+        verifyHash: typeof args.verifyHash === 'boolean' ? args.verifyHash : undefined,
       });
     }
     case 'edge_binding_guide': {

@@ -18,23 +18,25 @@ Use this workflow whenever asked to port, migrate, or verify an application for 
 2. **Record** — Capture a deterministic baseline HTTP corpus from the running legacy service before writing edge code:
    ```bash
    npx edge-anything record --url http://127.0.0.1:3000 --dir <source-dir> --out .edge-anything/corpus.json --json
+   # Or capture live traffic via redacting reverse proxy:
+   npx edge-anything proxy --target http://127.0.0.1:3000 --port 8786 --out .edge-anything/corpus.json --json
    ```
-   Use `--spec scenarios.json` whenever stateful create->read->update->delete flows exist.
+   Use `--spec scenarios.json` whenever stateful create->read->update->delete flows exist; use `{{steps.<id>.body.<field>}}` or `{{steps.<id>.headers.<name>}}` to chain dynamic IDs/tokens across requests.
 
 3. **Port** — Generate `wrangler.jsonc`, `src/index.ts`, `src/env.d.ts`, `src/shims/*`, `migrations/0001_init.sql`, and `MIGRATION_PLAN.md`:
    ```bash
    npx edge-anything port <source-dir> --out <edge-dir> --json
    ```
-   Then implement the business logic inside `<edge-dir>/src/index.ts` using the generated shims (`EdgeDB`, `EdgeKV`, `EdgeStorage`, `enqueueJob`).
+   Then implement the business logic inside `<edge-dir>/src/index.ts` using the generated shims (`EdgeDB`, `EdgeKV`, `EdgeStorage`, `enqueueJob`, `EdgeDurableObjectClient`, `forwardToContainer`).
 
-4. **Lint** — Validate V8 isolate compliance (no global `Date.now()`/`Math.random()`/`fetch()`, no undeclared `env.*` bindings, no OS child processes):
+4. **Lint** — Validate V8 isolate compliance against `wrangler.jsonc` / `wrangler.toml` (no global `Date.now()`/`Math.random()`/`fetch()`, no undeclared `env.*` bindings, all DO classes exported, no OS child processes or fs writes):
    ```bash
    npx edge-anything lint <edge-dir> --json
    ```
 
-5. **Diff & Gate** — Replay every recorded request against `<edge-dir>/src/index.ts` in the local edge simulator (D1 backed by `node:sqlite`, in-memory KV/R2/Queues) or against `wrangler dev`:
+5. **Diff & Gate** — Replay every recorded request against `<edge-dir>/src/index.ts` in the local edge simulator (isolated D1 backed by `node:sqlite`, Durable Objects, Queues consumer, R2 streams, KV metadata) or against `wrangler dev`:
    ```bash
-   npx edge-anything gate <edge-dir> --corpus .edge-anything/corpus.json --worker <edge-dir>/src/index.ts --json
+   npx edge-anything gate <edge-dir> --corpus .edge-anything/corpus.json --check-headers cache-control --json
    ```
    Do **not** declare the migration complete until `passed: true` (`0` lint errors and `0` parity mismatches).
 

@@ -157,27 +157,28 @@ Measured locally comparing [`examples/legacy-node-api/server.ts`](./examples/leg
 
 ## Quickstart
 
-Requires **Node.js 22.6+** (tested on Node `22.23.5`, zero runtime or dev dependencies):
+Requires **Node.js 22.6+** (tested on Node `22` & `24`, zero runtime or dev dependencies):
 
 ```bash
-# 1. Inspect routes, SQL schemas, bindings & V8 isolate compatibility
+# 1. Inspect routes (incl. OpenAPI 3.0/Swagger), SQL schemas, bindings & V8 isolate compatibility
 npx edge-anything scan ./my-legacy-api --json
 
-# 2. Record ground-truth HTTP corpus (or pass --cmd "node server.js" to auto-spawn)
+# 2. Record ground-truth HTTP corpus (or pass --cmd "node server.js" to auto-spawn, or use live proxy)
 npx edge-anything record --url http://127.0.0.1:3000 --dir ./my-legacy-api --out .edge-anything/corpus.json
+npx edge-anything proxy --target http://127.0.0.1:3000 --port 8786 --out .edge-anything/corpus.json
 
 # 3. Scaffold wrangler.jsonc, src/index.ts, typed env.d.ts, shims & D1 migrations
 npx edge-anything port ./my-legacy-api --out ./my-edge-worker
 
-# 4. Run static Cloudflare Workers V8 isolate lint checks
+# 4. Run static Cloudflare Workers V8 isolate lint checks (supports wrangler.jsonc, wrangler.json, & wrangler.toml)
 npx edge-anything lint ./my-edge-worker
 
 # 5. Replay recorded corpus via in-process simulator (or --url http://127.0.0.1:8787 for wrangler dev)
-npx edge-anything gate ./my-edge-worker --corpus .edge-anything/corpus.json --worker ./my-edge-worker/src/index.ts
+npx edge-anything gate ./my-edge-worker --corpus .edge-anything/corpus.json --check-headers cache-control
 ```
 
 > [!IMPORTANT]
-> Dynamic fields like timestamps or request IDs won't trigger false parity failures: pass `--ignore-fields timestamp,requestId` (enabled by default). `edge-anything diff` still validates that masked keys **exist** and match the expected **runtime type**.
+> Dynamic fields like timestamps or request IDs won't trigger false parity failures: pass `--ignore-fields timestamp,requestId` (enabled by default). `edge-anything diff` still validates that masked keys **exist** and match the expected **runtime type**, verifies corpus SHA-256 integrity (`--skip-hash-check` to bypass), and supports variable chaining (`{{steps.<id>.body.<field>}}`, `{{steps.<id>.headers.<name>}}`) for dynamic IDs/tokens.
 
 ---
 
@@ -207,20 +208,20 @@ Add `edge-anything` to your agent's MCP config (`claude_desktop_config.json`, `.
 }
 ```
 
-Or mount `handleMcpHttpRequest` from `edge-anything/mcp` inside any Web `fetch()` handler.
+Or start the standalone Streamable HTTP MCP server (`npx edge-anything mcp --http --port 8788`) or mount `handleMcpHttpRequest` from `edge-anything/mcp` inside any Web `fetch()` handler.
 
 <details>
 <summary><b>View all 7 MCP Tools &amp; Capabilities</b></summary>
 
 | Tool Name | Purpose | Key Inputs |
 | --- | --- | --- |
-| `edge_scan` | Inspect routes, SQL DDLs, inferred bindings &amp; V8 blockers | `dir` |
-| `edge_port` | Scaffold `wrangler.jsonc`, shims, Worker router &amp; migrations | `sourceDir`, `outDir?`, `force?` |
-| `edge_record` | Capture SHA-256 signed HTTP corpus from legacy origin | `originUrl`, `cmd?`, `sourceDir?`, `specPath?`, `outPath?` |
+| `edge_scan` | Inspect routes, OpenAPI specs, SQL DDLs, bindings &amp; V8 blockers | `dir` |
+| `edge_port` | Scaffold `wrangler.jsonc`, shims, Worker router, DO/Containers &amp; migrations | `sourceDir`, `outDir?`, `force?` |
+| `edge_record` | Capture SHA-256 signed HTTP corpus from legacy origin | `originUrl`, `cmd?`, `sourceDir?`, `specPath?`, `outPath?`, `headers?`, `timeoutMs?` |
 | `edge_lint` | Static V8 isolate lint against Worker code &amp; bindings | `dir` |
-| `edge_diff` | Replay corpus against `--worker` simulator or live URL | `corpusPath`, `workerEntry?`, `targetUrl?`, `ignoreFields?` |
-| `edge_gate` | Combined release gate (`0` lint errors &amp; `0` parity mismatches) | `targetDir`, `corpusPath`, `workerEntry?`, `targetUrl?` |
-| `edge_binding_guide` | Return idiomatic code patterns &amp; gotchas per primitive | `kind` (`d1`, `hyperdrive`, `kv`, `r2`, `queues`, `durable_objects`, `containers`, `all`) |
+| `edge_diff` | Replay corpus against `--worker` simulator or live URL | `corpusPath`, `workerEntry?`, `targetUrl?`, `ignoreFields?`, `checkHeaders?`, `verifyHash?` |
+| `edge_gate` | Combined release gate (`0` lint errors &amp; `0` parity mismatches) | `targetDir`, `corpusPath`, `workerEntry?`, `targetUrl?`, `checkHeaders?`, `verifyHash?` |
+| `edge_binding_guide` | Return idiomatic code patterns &amp; gotchas per primitive | `kind` (`d1`, `hyperdrive`, `kv`, `r2`, `queues`, `durable_objects`, `containers`, `cron`, `workers_ai`, `all`) |
 
 </details>
 
@@ -247,18 +248,22 @@ Or mount `handleMcpHttpRequest` from `edge-anything/mcp` inside any Web `fetch()
 
 | Rule Code | Severity | What It Catches |
 | --- | --- | --- |
-| `ERR_MISSING_WRANGLER_CONFIG` | Error | Missing `wrangler.jsonc` / `wrangler.json` in target directory |
+| `ERR_MISSING_WRANGLER_CONFIG` | Error | Missing `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml` in target directory |
 | `ERR_MISSING_ENTRY` | Error | Configured `main` entrypoint file does not exist |
 | `ERR_MISSING_DEFAULT_EXPORT` | Error | Entrypoint lacks `export default { fetch(...) }` handler |
+| `ERR_MISSING_DO_CLASS` | Error | Durable Object `class_name` declared in Wrangler config is not exported |
 | `ERR_FORBIDDEN_NODE_BUILTIN` | Error | Disallowed runtime modules (`child_process`, `cluster`, `dgram`, `vm`, `worker_threads`, `tls`, `http2`) |
-| `ERR_MISSING_NODEJS_COMPAT` | Error | `node:*` runtime imports used without `"nodejs_compat"` in `compatibility_flags` |
-| `ERR_FORBIDDEN_FS_WRITE` | Error | Persistent disk writes (`writeFileSync`, `mkdirSync`, `rmSync`, etc.) inside Worker code |
-| `ERR_UNDECLARED_BINDING` | Error | `env.BINDING` referenced in code without declaration in `wrangler.jsonc` |
+| `ERR_MISSING_NODEJS_COMPAT` | Error | `node:*` or bare Node builtin imports used without `"nodejs_compat"` in `compatibility_flags` |
+| `ERR_FORBIDDEN_FS_WRITE` | Error | Persistent disk writes (`fs.writeFileSync`, destructured `writeFileSync`, `mkdirSync`, etc.) inside Worker code |
+| `ERR_UNDECLARED_BINDING` | Error | `env.BINDING` referenced in code without declaration in `wrangler.jsonc` / `wrangler.toml` |
 | `ERR_GLOBAL_SCOPE_SIDE_EFFECT` | Error | Top-level `fetch()`, `Date.now()`, `Math.random()`, `crypto.randomUUID()`, or timers outside handlers |
 | `WARN_MUTABLE_GLOBAL_STATE` | Warning | Module-level `let` or `new Map()` / `new Set()` that leak state across isolate requests |
 | `WARN_BUNDLE_SIZE` | Warning | Total source footprint exceeding `900 KB` warning threshold |
 
 </details>
+
+> [!NOTE]
+> Explore [`examples/stateful-realtime-port`](./examples/stateful-realtime-port) for a complete `wrangler.toml` Worker exercising Durable Objects (`RoomDO`), Queues producer/consumer batching, R2 `writeHttpMetadata()` streaming, and KV metadata.
 
 ---
 
@@ -285,6 +290,8 @@ Behavioral replay proves equivalence across every HTTP scenario captured in `cor
 * [`docs/how-it-works.md`](./docs/how-it-works.md) — Deep dive into the 5-stage verification pipeline and simulator internals
 * [`docs/binding-matrix.md`](./docs/binding-matrix.md) — Legacy-to-Cloudflare primitive reference matrix
 * [`skills/edge-anything/SKILL.md`](./skills/edge-anything/SKILL.md) — Universal coding-agent skill specification
+* [`CHANGELOG.md`](./CHANGELOG.md) — Release notes for v1.1.0 and v1.0.0
+* [`examples/stateful-realtime-port/`](./examples/stateful-realtime-port) — `wrangler.toml` Durable Objects + Queues + R2 stream + KV metadata Worker example
 
 ## Star History
 

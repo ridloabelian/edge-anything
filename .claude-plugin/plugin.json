@@ -1,6 +1,6 @@
 {
   "name": "edge-anything",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Move any backend to Cloudflare Workers/D1/KV/R2/Queues/Containers and prove 100% behavioral parity via recorded HTTP traffic replay.",
   "author": {
     "name": "Ridlo Abelian",

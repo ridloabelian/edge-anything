@@ -49,7 +49,7 @@ export async function handleMcpJsonRpc(req: JsonRpcRequest): Promise<JsonRpcResp
             },
             serverInfo: {
               name: 'edge-anything',
-              version: '1.0.0',
+              version: '1.1.0',
             },
           },
         };
@@ -112,7 +112,7 @@ export async function handleMcpHttpRequest(request: Request): Promise<Response> 
   if (request.method === 'GET') {
     return Response.json({
       name: 'edge-anything',
-      version: '1.0.0',
+      version: '1.1.0',
       transport: 'streamable-http',
       tools: MCP_TOOLS.map((t) => t.name),
     });

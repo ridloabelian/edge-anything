@@ -12,7 +12,7 @@ import { diffAgainstTarget } from './verifier/differ.ts';
 import { runReleaseGate } from './verifier/gate.ts';
 import { lintEdgeProject } from './verifier/linter.ts';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 const HELP_TEXT = `edge-anything v${VERSION}
 Move any backend to the edge, and prove it still behaves the same.
