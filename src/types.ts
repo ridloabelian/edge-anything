@@ -70,6 +70,12 @@ export interface ScanReport {
   recommendedStrategy: TargetStrategy;
 }
 
+export interface RequestTemplate {
+  pathWithQuery?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
 export interface RecordedRequest {
   id: string;
   label: string;
@@ -77,6 +83,7 @@ export interface RecordedRequest {
   pathWithQuery: string;
   headers: Record<string, string>;
   body?: string;
+  template?: RequestTemplate;
 }
 
 export interface RecordedResponse {

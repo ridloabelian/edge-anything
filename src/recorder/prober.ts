@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { OpenApiRouteSpec } from '../scanner/openapi.ts';
 import type { RecordedRequest, RouteDescriptor } from '../types.ts';
 
 export interface ScenarioSpecItem {
@@ -62,12 +63,59 @@ function materializeRoutePath(routePath: string): string {
     .replace(/\*$/, 'sample');
 }
 
-export function buildProbeSuite(routes: RouteDescriptor[]): RecordedRequest[] {
+export function buildProbesFromOpenApi(specs: OpenApiRouteSpec[]): RecordedRequest[] {
+  const probes: RecordedRequest[] = [];
+  let seq = 1;
+  for (const spec of specs) {
+    const id = `openapi_${String(seq++).padStart(3, '0')}`;
+    const method = spec.method.toUpperCase();
+    let pathWithQuery = materializeRoutePath(spec.path);
+    if (method === 'GET' && spec.queryParams && spec.queryParams.length > 0 && !pathWithQuery.includes('?')) {
+      const qs = spec.queryParams.map((q) => `${encodeURIComponent(q)}=sample`).join('&');
+      pathWithQuery = `${pathWithQuery}?${qs}`;
+    }
+
+    if ((method === 'POST' || method === 'PUT' || method === 'PATCH') && spec.sampleBody !== undefined) {
+      probes.push({
+        id,
+        label: `${method} ${pathWithQuery} (openapi schema)`,
+        method,
+        pathWithQuery,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(spec.sampleBody),
+      });
+    } else {
+      probes.push({
+        id,
+        label: `${method} ${pathWithQuery} (openapi)`,
+        method,
+        pathWithQuery,
+        headers: {},
+      });
+    }
+  }
+  return probes;
+}
+
+export function buildProbeSuite(
+  routes: RouteDescriptor[],
+  openApiSpecs: OpenApiRouteSpec[] = [],
+): RecordedRequest[] {
   const probes: RecordedRequest[] = [];
   let seq = 1;
   const nextId = (): string => `probe_${String(seq++).padStart(3, '0')}`;
 
-  if (routes.length === 0) {
+  const specByKey = new Map<string, OpenApiRouteSpec>();
+  for (const spec of openApiSpecs) {
+    specByKey.set(`${spec.method.toUpperCase()} ${spec.path}`, spec);
+  }
+
+  const effectiveRoutes: RouteDescriptor[] =
+    routes.length > 0
+      ? routes
+      : openApiSpecs.map((s) => ({ method: s.method, path: s.path, file: s.file, line: s.line }));
+
+  if (effectiveRoutes.length === 0) {
     probes.push({
       id: nextId(),
       label: 'GET /',
@@ -76,21 +124,26 @@ export function buildProbeSuite(routes: RouteDescriptor[]): RecordedRequest[] {
       headers: {},
     });
   } else {
-    for (const route of routes) {
+    for (const route of effectiveRoutes) {
       const concretePath = materializeRoutePath(route.path);
       const method = route.method.toUpperCase();
+      const spec = specByKey.get(`${method} ${route.path}`);
       if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+        const bodyObj =
+          spec?.sampleBody !== undefined
+            ? spec.sampleBody
+            : {
+                title: 'Edge Probe',
+                content: 'Halo Dunia 🚀',
+                tags: ['edge', 'parity'],
+              };
         probes.push({
           id: nextId(),
-          label: `${method} ${concretePath} (unicode payload)`,
+          label: `${method} ${concretePath} (${spec?.sampleBody !== undefined ? 'openapi payload' : 'unicode payload'})`,
           method,
           pathWithQuery: concretePath,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            title: 'Edge Probe',
-            content: 'Halo Dunia 🚀',
-            tags: ['edge', 'parity'],
-          }),
+          body: JSON.stringify(bodyObj),
         });
       } else {
         probes.push({
@@ -100,11 +153,22 @@ export function buildProbeSuite(routes: RouteDescriptor[]): RecordedRequest[] {
           pathWithQuery: concretePath,
           headers: {},
         });
+        if (method === 'GET' && spec?.queryParams && spec.queryParams.length > 0) {
+          const sep = concretePath.includes('?') ? '&' : '?';
+          const qs = spec.queryParams.map((q) => `${encodeURIComponent(q)}=sample`).join('&');
+          probes.push({
+            id: nextId(),
+            label: `GET ${concretePath} (openapi query)`,
+            method: 'GET',
+            pathWithQuery: `${concretePath}${sep}${qs}`,
+            headers: {},
+          });
+        }
       }
     }
   }
 
-  const firstGet = routes.find((r) => r.method.toUpperCase() === 'GET' && !r.path.includes(':'));
+  const firstGet = effectiveRoutes.find((r) => r.method.toUpperCase() === 'GET' && !r.path.includes(':'));
   if (firstGet) {
     const sep = firstGet.path.includes('?') ? '&' : '?';
     probes.push({
@@ -116,7 +180,7 @@ export function buildProbeSuite(routes: RouteDescriptor[]): RecordedRequest[] {
     });
   }
 
-  const firstPost = routes.find((r) => r.method.toUpperCase() === 'POST');
+  const firstPost = effectiveRoutes.find((r) => r.method.toUpperCase() === 'POST');
   if (firstPost) {
     const concrete = materializeRoutePath(firstPost.path);
     probes.push({
@@ -133,7 +197,7 @@ export function buildProbeSuite(routes: RouteDescriptor[]): RecordedRequest[] {
     id: nextId(),
     label: 'OPTIONS CORS preflight',
     method: 'OPTIONS',
-    pathWithQuery: routes[0] ? materializeRoutePath(routes[0].path) : '/',
+    pathWithQuery: effectiveRoutes[0] ? materializeRoutePath(effectiveRoutes[0].path) : '/',
     headers: {
       origin: 'https://example.com',
       'access-control-request-method': 'POST',

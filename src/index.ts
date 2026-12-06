@@ -1,5 +1,32 @@
-export { scanProject, scanSourceTree, detectFrameworkAndRoutes, detectLanguage } from './scanner/index.ts';
-export { buildProbeSuite, loadScenarioSpec, recordTraffic } from './recorder/index.ts';
+export {
+  scanProject,
+  scanSourceTree,
+  detectFrameworkAndRoutes,
+  detectLanguage,
+  discoverOpenApiSpecs,
+} from './scanner/index.ts';
+export type { OpenApiRouteSpec } from './scanner/index.ts';
+export {
+  buildProbesFromOpenApi,
+  buildProbeSuite,
+  loadScenarioSpec,
+  recordTraffic,
+  buildStepOutput,
+  hasTemplateExpressions,
+  isBinaryContentType,
+  renderRequestTemplate,
+  resolveTemplateString,
+  DEFAULT_REDACT_FIELDS,
+  DEFAULT_REDACT_HEADERS,
+  redactJsonPayload,
+  startRecordingProxy,
+} from './recorder/index.ts';
+export type {
+  RecordTrafficOptions,
+  RecordingProxyHandle,
+  RecordingProxyOptions,
+  StepOutput,
+} from './recorder/index.ts';
 export { portProject, generateWranglerConfig, generateShims } from './porter/index.ts';
 export {
   lintEdgeProject,

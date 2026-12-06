@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { discoverOpenApiSpecs } from './openapi.ts';
 import type { ParsedManifests, RouteDescriptor, SourceFileEntry, SourceFramework } from '../types.ts';
 
 const IGNORED_DIRS = new Set([
@@ -228,6 +229,15 @@ export function detectFrameworkAndRoutes(tree: SourceTreeData): {
     } else if (file.ext === '.go') {
       extractGoRoutes(file, routes);
     }
+  }
+
+  for (const spec of discoverOpenApiSpecs(tree.files)) {
+    addUniqueRoute(routes, {
+      method: spec.method,
+      path: spec.path,
+      file: spec.file,
+      line: spec.line,
+    });
   }
 
   return { framework, routes, sqlSchemas };

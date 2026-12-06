@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startHttpMcpServer, startStdioMcpServer } from './mcp/server.ts';
 import { portProject } from './porter/scaffold.ts';
+import { startRecordingProxy } from './recorder/proxy.ts';
 import { recordTraffic } from './recorder/recorder.ts';
 import { scanProject } from './scanner/isolateAudit.ts';
 import { installSkill } from './skill/installer.ts';
@@ -25,6 +26,9 @@ COMMANDS:
 
   record --url <origin> [--cmd <start-cmd>] [--cwd <dir>] [--dir <source-dir>] [--spec <scenarios.json>] [--out <corpus.json>] [--header "K: V"] [--timeout <ms>] [--json]
       Record deterministic HTTP traffic corpus from an origin backend.
+
+  proxy --target <origin> [--host <host>] [--port <port>] [--out <corpus.json>] [--redact-headers <csv>] [--redact-fields <csv>] [--json]
+      Run a live reverse-proxy traffic recorder with header & JSON PII redaction.
 
   port <source-dir> [--out <edge-dir>] [--force] [--json]
       Generate wrangler.jsonc, Worker entrypoint, shims, D1 migrations & plan.
@@ -138,6 +142,23 @@ function parseHeaderFlags(rawList: string[] | undefined): Record<string, string>
   return headers;
 }
 
+function collectListOptions(csvVal: string | undefined, repeated: string[] | undefined): string[] | undefined {
+  const combined: string[] = [];
+  if (csvVal) {
+    for (const part of csvVal.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) combined.push(trimmed);
+    }
+  }
+  if (repeated) {
+    for (const part of repeated) {
+      const trimmed = part.trim();
+      if (trimmed) combined.push(trimmed);
+    }
+  }
+  return combined.length > 0 ? combined : undefined;
+}
+
 function getStrFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
   const val = flags[key];
   return typeof val === 'string' ? val : undefined;
@@ -214,6 +235,51 @@ export async function main(argv: string[]): Promise<number> {
         } else {
           process.stdout.write(
             `Recorded ${corpus.cases.length} cases from ${corpus.originUrl} (sha256: ${corpus.sha256.slice(0, 12)}...)\n`,
+          );
+        }
+        return 0;
+      }
+
+      case 'proxy': {
+        const targetUrl = getStrFlag(flags, 'target') ?? getStrFlag(flags, 'url');
+        if (!targetUrl) {
+          throw new Error('`proxy` requires --target <originUrl>');
+        }
+        const host = getStrFlag(flags, 'host') ?? '127.0.0.1';
+        const portRaw = getStrFlag(flags, 'port');
+        const port = portRaw !== undefined ? Number.parseInt(portRaw, 10) : 8786;
+        if (!Number.isFinite(port) || port < 0 || port > 65535) {
+          throw new Error(`Invalid --port value "${portRaw}". Expected 0-65535.`);
+        }
+        const redactHeaders = collectListOptions(getStrFlag(flags, 'redact-headers'), multiFlags['redact-header']);
+        const redactFields = collectListOptions(getStrFlag(flags, 'redact-fields'), multiFlags['redact-field']);
+        const outPath = getStrFlag(flags, 'out') ?? '.edge-anything/corpus.json';
+
+        const handle = await startRecordingProxy({
+          targetUrl,
+          listenHost: host,
+          listenPort: port,
+          outPath,
+          redactHeaders,
+          redactFields,
+        });
+        process.stderr.write(`edge-anything recording proxy listening on ${handle.url} -> ${targetUrl}\n`);
+
+        const corpus = await new Promise<Awaited<ReturnType<typeof handle.stop>>>((resolve, reject) => {
+          const shutdown = () => {
+            process.off('SIGINT', shutdown);
+            process.off('SIGTERM', shutdown);
+            handle.stop().then(resolve, reject);
+          };
+          process.on('SIGINT', shutdown);
+          process.on('SIGTERM', shutdown);
+        });
+
+        if (asJson) {
+          outputJson(corpus);
+        } else {
+          process.stdout.write(
+            `Recorded ${corpus.cases.length} proxied case(s) from ${corpus.originUrl} (sha256: ${corpus.sha256.slice(0, 12)}...)\n`,
           );
         }
         return 0;

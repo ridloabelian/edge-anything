@@ -3,8 +3,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { scanProject } from '../scanner/isolateAudit.ts';
+import { detectFrameworkAndRoutes, scanSourceTree } from '../scanner/detector.ts';
+import { discoverOpenApiSpecs } from '../scanner/openapi.ts';
 import { buildProbeSuite, loadScenarioSpec } from './prober.ts';
+import { buildStepOutput, isBinaryContentType, renderRequestTemplate } from './template.ts';
+import type { StepOutput } from './template.ts';
 import type { RecordedCase, RecordedRequest, ReplayCorpus } from '../types.ts';
 
 export interface RecordTrafficOptions {
@@ -17,28 +20,6 @@ export interface RecordTrafficOptions {
   cases?: RecordedRequest[];
   defaultHeaders?: Record<string, string>;
   timeoutMs?: number;
-}
-
-function isBinaryContentType(contentType: string): boolean {
-  const lower = contentType.toLowerCase();
-  if (!lower) return false;
-  if (
-    lower.startsWith('text/') ||
-    lower.includes('json') ||
-    lower.includes('xml') ||
-    lower.includes('javascript') ||
-    lower.includes('form-urlencoded')
-  ) {
-    return false;
-  }
-  return (
-    lower.startsWith('application/octet-stream') ||
-    lower.startsWith('image/') ||
-    lower.startsWith('audio/') ||
-    lower.startsWith('video/') ||
-    lower.startsWith('application/pdf') ||
-    lower.startsWith('application/zip')
-  );
 }
 
 async function waitForServerReady(url: string, timeoutMs: number): Promise<void> {
@@ -71,8 +52,10 @@ export async function recordTraffic(options: RecordTrafficOptions): Promise<Repl
   } else if (options.specPath) {
     requests = await loadScenarioSpec(options.specPath);
   } else if (options.sourceDir) {
-    const scan = await scanProject(options.sourceDir);
-    requests = buildProbeSuite(scan.routes);
+    const tree = await scanSourceTree(options.sourceDir);
+    const { routes } = detectFrameworkAndRoutes(tree);
+    const openApiSpecs = discoverOpenApiSpecs(tree.files);
+    requests = buildProbeSuite(routes, openApiSpecs);
   } else {
     requests = buildProbeSuite([]);
   }
@@ -96,21 +79,31 @@ export async function recordTraffic(options: RecordTrafficOptions): Promise<Repl
   }
 
   const cases: RecordedCase[] = [];
+  const stepOutputs = new Map<string, StepOutput>();
   try {
     for (const req of requests) {
       const mergedHeaders: Record<string, string> = { ...defaultHeaders };
       for (const [k, v] of Object.entries(req.headers)) {
         mergedHeaders[k.toLowerCase()] = v;
       }
-      const normalizedReq: RecordedRequest = {
-        ...req,
-        headers: mergedHeaders,
-      };
+      const normalizedReq = renderRequestTemplate(
+        {
+          ...req,
+          headers: mergedHeaders,
+        },
+        stepOutputs,
+      );
+      const outgoingHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(normalizedReq.headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'content-length' || lower === 'host') continue;
+        outgoingHeaders[k] = v;
+      }
       const targetUrl = `${originBase}${normalizedReq.pathWithQuery.startsWith('/') ? '' : '/'}${normalizedReq.pathWithQuery}`;
       const started = performance.now();
       const response = await fetch(targetUrl, {
         method: normalizedReq.method,
-        headers: normalizedReq.headers,
+        headers: outgoingHeaders,
         body: normalizedReq.method === 'GET' || normalizedReq.method === 'HEAD' ? undefined : normalizedReq.body,
         redirect: 'manual',
       });
@@ -127,6 +120,8 @@ export async function recordTraffic(options: RecordTrafficOptions): Promise<Repl
       const body = isBase64
         ? Buffer.from(rawBytes).toString('base64')
         : Buffer.from(rawBytes).toString('utf8');
+
+      stepOutputs.set(normalizedReq.id, buildStepOutput(response.status, headers, rawBytes, isBase64));
 
       cases.push({
         request: normalizedReq,

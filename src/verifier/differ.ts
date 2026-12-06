@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { buildStepOutput, renderRequestTemplate } from '../recorder/template.ts';
+import type { StepOutput } from '../recorder/template.ts';
 import { createWorkerSimulator } from './simulator.ts';
 import type { CaseDiff, DiffReport, ReplayCorpus } from '../types.ts';
 
@@ -132,14 +134,25 @@ export async function diffAgainstTarget(options: DiffOptions): Promise<DiffRepor
   const results: CaseDiff[] = [];
   const originLatencies: number[] = [];
   const edgeLatencies: number[] = [];
+  const actualStepOutputs = new Map<string, StepOutput>();
 
   try {
     for (const item of corpus.cases) {
-      const { request, response: expected } = item;
+      const request = item.request.template
+        ? renderRequestTemplate(item.request, actualStepOutputs)
+        : item.request;
+      const { response: expected } = item;
+      const outgoingHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(request.headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'content-length' || lower === 'host') continue;
+        outgoingHeaders[k] = v;
+      }
+
       const fullUrl = `${targetBase}${request.pathWithQuery.startsWith('/') ? '' : '/'}${request.pathWithQuery}`;
       const webReq = new Request(fullUrl, {
         method: request.method,
-        headers: request.headers,
+        headers: outgoingHeaders,
         body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
       });
 
@@ -153,7 +166,7 @@ export async function diffAgainstTarget(options: DiffOptions): Promise<DiffRepor
         const started = performance.now();
         actualRes = await fetch(fullUrl, {
           method: request.method,
-          headers: request.headers,
+          headers: outgoingHeaders,
           body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
           redirect: 'manual',
         });
@@ -165,6 +178,10 @@ export async function diffAgainstTarget(options: DiffOptions): Promise<DiffRepor
       actualRes.headers.forEach((value, key) => {
         actualHeaders[key.toLowerCase()] = value;
       });
+      actualStepOutputs.set(
+        request.id,
+        buildStepOutput(actualRes.status, actualHeaders, actualBytes, Boolean(expected.isBase64)),
+      );
 
       const mismatches: string[] = [];
 
